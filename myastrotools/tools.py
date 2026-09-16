@@ -90,10 +90,7 @@ def OffCenterDistanceMatrix(xc, yc, nx, ny):
 
     Parameters
     ----------
-        n : flt
-            x-dimension of 2d array
-        ny : flt (optional)
-            optional y-dimension of 2d array.  If not provided, array is square of dimension nxn
+        
     
     Returns
     -------
@@ -798,7 +795,8 @@ def zenith_correction_factor(zo):
         gz = gz_dict[z]
         return fz,gz
     else:
-        return 'Atmospheric correction not required, zenith greater than 70 deg'
+        print('zenith greater than 70 deg')
+        return np.nan, np.nan
 
 def atm_corr(zo,p,t,lamb,hum):
     fz,gz = zenith_correction_factor(zo)
@@ -1430,6 +1428,19 @@ def planck_wavelength(wavelength, T):
 ############################################ Gaia Tools ####################################################
 ############################################################################################################
 
+def GetBailerJonesDistance(sourceid):
+    cat = 'I/352/gedr3dis'
+    from astroquery.vizier import Vizier
+    vizier = Vizier(catalog = cat)
+    result = vizier.query_object("Gaia DR3 "+str(sourceid))
+    sid = np.ma.getdata(result[0]['Source'])
+    ind = np.where(sid == int(sourceid))
+    return (result[0][ind]['rpgeo'].data.data[0],
+            result[0][ind]['b_rpgeo'].data.data[0],
+            result[0][ind]['B_rpgeo'].data.data[0],
+            result[0][ind]['rpgeo'].data.data[0]-result[0][ind]['b_rpgeo'].data.data[0],
+           result[0][ind]['B_rpgeo'].data.data[0]-result[0][ind]['rpgeo'].data.data[0])
+
 def RUWE_u0(g_mag=0, bp_rp=0):
     '''Adapted from https://github.com/adrn/pyia/blob/master/pyia/ruwetools.py
     Return the normalization factor for the re-normalised unit weight error for a Gaia DR2 solution.
@@ -1470,38 +1481,14 @@ def RUWE_u0_nocolor(g_mag):
     u0 = u(g_mag)
     return u0
 
-def get_RUWE(source_ids, catalog = 'gaiaedr3.gaia_source'):
-    '''Use Gaia DR2 source id to return the re-normalised unit weight error for the solution'''
-    import warnings
-    warnings.filterwarnings("ignore")
-    import numpy as np
+def GetRUWE(sourceid):
     from astroquery.gaia import Gaia
-    from myastrotools.gaia_tools import RUWE_u0,RUWE_u0_nocolor
-    # If a list of source ids:
-    try:
-        for source_id in source_ids:
-            job = Gaia.launch_job("SELECT * FROM "+catalog+" WHERE source_id = "+str(source_id))
-            j = job.get_results()
-            if np.isnan(j['bp_rp']):
-                u0 = RUWE_u0_nocolor(np.array(j['phot_g_mean_mag']))
-            else:
-                u0 = RUWE_u0(g_mag = j['phot_g_mean_mag'],bp_rp = j['bp_rp'])
-                u = np.sqrt(np.array(j['astrometric_chi2_al'])/(np.array(j['astrometric_n_good_obs_al'])-5))
-            RUWE = u/u0
-            print('For',source_id,'RUWE=',RUWE[0])
-    except:
-        # If a sinlge source id:
-        job = Gaia.launch_job("SELECT * FROM "+catalog+" WHERE source_id = "+str(source_ids))
-        j = job.get_results()
-        if np.isnan(j['bp_rp']):
-            u0 = RUWE_u0_nocolor(np.array(j['phot_g_mean_mag']))
-        else:
-            u0 = RUWE_u0(g_mag = j['phot_g_mean_mag'],bp_rp = j['bp_rp'])
-            u = np.sqrt(np.array(j['astrometric_chi2_al'])/(np.array(j['astrometric_n_good_obs_al'])-5))
-        RUWE = u/u0
-        print('For',source_ids,'RUWE=',RUWE[0])
+    strg = 'select * from gaiadr3.gaia_source where source_id = '+str(sourceid)
+    j = Gaia.launch_job(strg)
+    k = j.get_results()
+    return k['ruwe'].data.data[0]
 
-def get_RUWE(source_ids, catalog = 'gaiaedr3.gaia_source'):
+def get_RUWE(source_ids, catalog = 'gaiadr3.gaia_source'):
     '''Use Gaia DR2 source id to return the re-normalised unit weight error for the solution'''
     import warnings
     warnings.filterwarnings("ignore")
@@ -1729,6 +1716,44 @@ def GetPointsWithinARegion(xdata, ydata, points):
     indicieswithinregion = p.contains_points(stacked1)
     return indicieswithinregion
 
+# find points that lie within region:
+def GetImageWithinRegion(squareimage, points):
+    ''' For a region defined by points, return the indicies of an image within those points.
+    For masking regions of arbitrary region enclosed by a polygon with verticies described by `points`.
+    Assumes image is square (non-square image will return unrliable results), and the last tuple in `points`
+    must be the same as the initial tuple such that it fully enscribes a polygon. 
+    
+    Args:
+        squareimage (arr): 2d image array of shape (NxN) 
+        points (arr): array of points describing region in tuples of (x,y)
+        
+    Returns:
+        indicies of points in dataframe that lie within the region.
+    '''
+    nx, ny = squareimage.shape
+    xx,yy = np.meshgrid(np.arange(nx),np.arange(ny))
+    stacked1 = np.stack((xx,yy),axis=1)
+    final = np.stack((stacked1[0][0],stacked1[0][1]),axis=1)
+    for i in range(1,squareimage.shape[0]):
+        final = np.vstack([final,np.stack((stacked1[i][0],stacked1[i][1]),axis=1)])
+
+    from matplotlib import path
+    p = path.Path(points)
+    indicieswithinregion = p.contains_points(final)
+    indicies_reshape = indicieswithinregion.reshape(squareimage.shape)
+    return indicies_reshape
+
+def GetImageWithinPatch(squareimage, p):
+    nx, ny = squareimage.shape
+    xx,yy = np.meshgrid(np.arange(nx),np.arange(ny))
+    stacked1 = np.stack((xx,yy),axis=1)
+    final = np.stack((stacked1[0][0],stacked1[0][1]),axis=1)
+    for i in range(1,squareimage.shape[0]):
+        final = np.vstack([final,np.stack((stacked1[i][0],stacked1[i][1]),axis=1)])
+    
+    indicieswithinregion = p.contains_points(final)
+    indicies_reshape = indicieswithinregion.reshape(squareimage.shape)
+    return indicies_reshape
 
 ############################################################################################################
 #################################### PMa ####################################################
@@ -1774,7 +1799,7 @@ def mBr_function(starmass, dvel_norm, dvel_norm_err, r,\
     return r, mBr, mBrmin, mBrmax
 
 
-def MakeKervellaPMaPlot(HIP):
+def MakeKervellaPMaPlot(HIP, figsize=(6,4.5)):
     from myastrotools.tools import mBr_function
     from astroquery.vizier import Vizier
     v = Vizier(catalog="J/A+A/657/A7")
@@ -1793,7 +1818,7 @@ def MakeKervellaPMaPlot(HIP):
                                           dtGaia=(1037.93*u.day), dtHG=((2016.0-1991.25)*u.year))
     r_as = r.value/distance
     
-    fig, ax1 = plt.subplots()
+    fig, ax1 = plt.subplots(figsize=figsize)
     ax1.plot(r_as,mBr)
     ax1.fill_between(r_as,mBrmin.to(u.Mjup).value,mBrmax.to(u.Mjup).value,
                     alpha = 0.2)
@@ -1806,9 +1831,9 @@ def MakeKervellaPMaPlot(HIP):
     ax2.set_xscale('log')
 
     ax1.grid(ls=':')
-    ax1.set_xlabel(r'Separation (")')
-    ax2.set_xlabel(r'Orbital Radius (AU)')
-    ax1.set_ylabel(r'm$_2$ (M$_{\mathrm{Jup}}$)')
+    ax1.set_xlabel(r'Separation ["]')
+    ax2.set_xlabel(r'Orbital Radius [AU]')
+    ax1.set_ylabel(r'm$_2$ [M$_{\mathrm{Jup}}$]')
     #ax1.set_ylim(top=1e3)
     plt.tight_layout()
     
@@ -1868,7 +1893,7 @@ def hyperbolic_ecc(vinf,M,R):
     import astropy.units as u
     import astropy.constants as c
     import numpy as np
-    a = sma(vinf,M)
+    a = hyperbolic_sma(vinf,M)
     e = 1 - R/a
     return e
 
@@ -1880,7 +1905,7 @@ def hyperbolic_compute_psi(vinf,M,R):
     import astropy.units as u
     import astropy.constants as c
     import numpy as np
-    e = ecc(vinf,M,R)
+    e = hyperbolic_ecc(vinf,M,R)
     psi = 2*np.arcsin(1/e)
     return psi
 
@@ -2352,7 +2377,7 @@ def mikkola_solve(M,e):
 # a set of functions for working with position, velocity, acceleration,
 # and orbital elements for Keplerian orbits.
 
-def calc_XYZ(a,T,to,e,i,w,O,date, solvefunc = solve):
+def calc_XYZ(a,T,to,e,i,w,O,date, solvefunc = danby_solve):
     ''' Compute projected on-sky position only of a single object on a Keplerian orbit given a 
         set of orbital elements at a single observation point. 
         Inputs:
@@ -2368,7 +2393,6 @@ def calc_XYZ(a,T,to,e,i,w,O,date, solvefunc = solve):
             is towards observer
     '''
     import numpy as np
-    from lofti_gaia.loftitools import solve
     from numpy import tan, arctan, sqrt, cos, sin, arccos
     
     n = (2*np.pi)/T
@@ -2555,13 +2579,50 @@ def GetGaiaOrbitalElementsForNSS(GaiaDR3_sourceid):
     T0 = 2016.0 + (r['Tperi'][0]*u.d.to(u.yr)) # # days since 2016.0
     P = r['Per'][0]*u.d.to(u.yr) # years
     sma, inc, argp, lan = ThieleInnesToCampbell(A,B,F,G,Aerr = None, Berr = None, Ferr = None, Gerr = None)
-    elements = {"sma [arcsec]":sma,
+    elements = {"sma [mas]":sma,
                 'ecc':ecc,
                 'inc [deg]':inc,
                 'argp [deg]': argp,
                 'lan [deg]': lan,
                 'T0 [yr]': T0,
                 'P [yr]': P
+               }
+    return elements
+
+
+def GetGaiaOrbitalElementsWithNSSTools(GaiaDR3_sourceid):
+    ''' For solutions in Gaia DR3 Non-single star catalog (NSS) with solution type "Orbital",
+    query the NSS catalog, retrieve Thiele Innes elements, anf convert them to Campbell elements.
+
+    Args:
+        GaiaDR3_sourceid (str): Gaia DR3 source id
+
+    Returns:
+        dict: Campbell elements
+    '''
+    from astroquery.gaia import Gaia
+    from nsstools import NssSource
+    st = ''' select * from gaiadr3.nss_two_body_orbit where source_id = 
+        '''+str(GaiaDR3_sourceid)
+    j = Gaia.launch_job(st)
+    r = j.get_results()
+    r = r.to_pandas()
+    r['source_id'] = r['SOURCE_ID']
+    source = NssSource(r, indice=0)
+    camp = source.campbell()
+
+    T0 = 2016.0 + (r['t_periastron'][0]*u.d.to(u.yr)) # # days since 2016.0
+    elements = {"sma [mas]":[camp['a0'][0],camp['a0_error'][0]],
+                'ecc':[r['eccentricity'][0], r['eccentricity_error'][0]],
+                'inc [deg]':[camp['inclination'][0],camp['inclination_error'][0]],
+                'argp [deg]': [camp['arg_periastron'][0],camp['arg_periastron_error'][0]],
+                'lan [deg]': [camp['nodeangle'][0],camp['nodeangle_error'][0]],
+                'T0 [yr]': [T0,r['t_periastron_error'][0]*u.d.to(u.yr)],
+                'P [d]': [r['period'][0], r['period_error'][0]],
+                'Chi2':r['obj_func'][0],
+                'GOF':r['goodness_of_fit'][0],
+                'Efficiency': r['efficiency'][0],
+                'Significance':r['significance'][0]
                }
     return elements
 
@@ -2853,6 +2914,130 @@ def cartesian_to_keplerian(pos, vel, kep):
     
     return sma.to(u.au), ecc, np.degrees(inc), (np.degrees(argp)%360.)*u.deg, (np.degrees(lon.value)%360.)*u.deg, M
 
+def keplerian_to_cartesian_hypo(sma,ecc,inc,argp,lon,meananom,kep, h=0.01):
+    """ Given a set of Keplerian orbital elements, returns the observable 3-dimensional position, velocity, 
+        and acceleration at the specified time.  Accepts and arbitrary number of input orbits.  Semi-major 
+        axis must be an astropy unit object in physical distance (ex: au, but not arcsec).  The observation
+        time must be converted into mean anomaly before passing into function.
+        Inputs:
+            sma (1xN arr flt) [au]: semi-major axis in au, must be an astropy units object
+            ecc (1xN arr flt) [unitless]: eccentricity
+            inc (1xN arr flt) [deg]: inclination
+            argp (1xN arr flt) [deg]: argument of periastron
+            lon (1xN arr flt) [deg]: longitude of ascending node
+            meananom (1xN arr flt) [radians]: mean anomaly 
+            kep (1xN arr flt): kepler constant = mu/m where mu = G*m1*m2 and m = [1/m1 + 1/m2]^-1 . 
+                        In the limit of m1>>m2, mu = G*m1 and m = m2
+        Returns:
+            pos (3xN arr) [au]: position in xyz coords in au, with 
+                        x = pos[0], y = pos[1], z = pos[2] for each of N orbits
+                        +x = +Dec, +y = +RA, +z = towards observer
+            vel (3xN arr) [km/s]: velocity in xyz plane.
+            acc (3xN arr) [km/s/yr]: acceleration in xyz plane.
+        Written by Logan Pearce, 2019, inspired by Sarah Blunt
+    """
+    import numpy as np
+    import astropy.units as u
+    
+    # Compute mean motion and eccentric anomaly:
+    meanmotion = np.sqrt(kep / sma**3).to(1/u.s)
+    
+    if ecc < 1.0:
+        from myastrotools.tools import eccentricity_anomaly, danby_solve
+        anomaly = eccentricity_anomaly
+        solvefunc = danby_solve
+    elif ecc > 1.0:
+        from myastrotools.tools import hyperbolic_anomaly, hyperbolic_solve
+        anomaly = hyperbolic_anomaly
+        solvefunc = hyperbolic_solve
+    
+    try:
+        E = solvefunc(anomaly, meananom, ecc, h)
+    except:
+        nextE = [solvefunc(anomaly, varM,vare, h) for varM,vare in zip(meananom, ecc)]
+        E = np.array(nextE)
+
+    # Compute position:
+    if ecc < 1.0:
+        parameter = sma*np.sqrt(1 - ecc**2)
+        try:
+            pos = np.zeros((3,len(sma)))
+            pos[0,:], pos[1,:] = (sma*(np.cos(E) - ecc)).value, (parameter*np.sin(E)).value
+        except:
+            pos = np.zeros(3)
+            pos[0], pos[1] = (sma*(np.cos(E) - ecc)).value, (parameter*np.sin(E)).value
+    elif ecc > 1.0:
+        parameter = sma*np.sqrt(ecc**2 - 1)
+        try:
+            pos = np.zeros((3,len(sma)))
+            pos[0,:], pos[1,:] = (sma*(np.cosh(E) - ecc)).value, (parameter*np.sinh(E)).value
+        except:
+            pos = np.zeros(3)
+            pos[0], pos[1] = (sma*(np.cosh(E) - ecc)).value, (parameter*np.sinh(E)).value
+    
+    from myastrotools.tools import rotate_x, rotate_z
+    # Rotate to plane of the sky:
+    pos = rotate_z(pos, np.radians(argp))
+    pos = rotate_x(pos, np.radians(inc))
+    pos = rotate_z(pos, np.radians(lon))
+    
+    # compute velocity:
+    if ecc < 1.0:
+        parameter = sma*np.sqrt(1 - ecc**2)
+        try:
+            vel = np.zeros((3,len(sma)))
+            vel[0], vel[1] = (( -meanmotion * sma * np.sin(E) ) / ( 1- ecc * np.cos(E) )).to(u.km/u.s).value, \
+                    (( meanmotion * parameter *np.cos(E) ) / ( 1 - ecc * np.cos(E) )).to(u.km/u.s).value
+        except:
+            vel = np.zeros(3)
+            vel[0], vel[1] = (( -meanmotion * sma * np.sin(E) ) / ( 1- ecc * np.cos(E) )).to(u.km/u.s).value, \
+                    (( meanmotion * parameter *np.cos(E) ) / ( 1 - ecc * np.cos(E) )).to(u.km/u.s).value
+    elif ecc > 1.0:
+        parameter = sma*np.sqrt(ecc**2 - 1)
+        try:
+            vel = np.zeros((3,len(sma)))
+            vel[0], vel[1] = (( -meanmotion * sma * np.sinh(E) ) / ( 1- ecc * np.cosh(E) )).to(u.km/u.s).value, \
+                    (( meanmotion * parameter *np.cosh(E) ) / ( 1 - ecc * np.cosh(E) )).to(u.km/u.s).value
+        except:
+            vel = np.zeros(3)
+            vel[0], vel[1] = (( -meanmotion * sma * np.sinh(E) ) / ( 1- ecc * np.cosh(E) )).to(u.km/u.s).value, \
+                    (( meanmotion * parameter *np.cosh(E) ) / ( 1 - ecc * np.cosh(E) )).to(u.km/u.s).value
+
+    vel = rotate_z(vel, np.radians(argp))
+    vel = rotate_x(vel, np.radians(inc))
+    vel = rotate_z(vel, np.radians(lon))
+    
+    # Compute accelerations numerically
+    # Generate a nearby future time point(s) along the orbit:
+    deltat = 0.002*u.yr
+    try:
+        acc = np.zeros((3,len(sma)))
+        futurevel = np.zeros((3,len(sma)))
+    except:
+        acc = np.zeros(3)
+        futurevel = np.zeros(3)
+    # Compute new mean anomaly at future time:
+    futuremeananom = meananom + meanmotion*((deltat).to(u.s))
+    # Compute new eccentricity anomaly at future time:
+    try:
+        futureE = [solvefunc(anomaly, varM,vare, h) for varM,vare in zip(futuremeananom.value, ecc)]
+        futureE = np.array(futureE)
+    except:
+        futureE = solvefunc(anomaly, futuremeananom.value, ecc, h)
+    # Compute new velocity at future time:
+    if ecc < 1.0:
+        futurevel[0], futurevel[1] = (( -meanmotion * sma * np.sin(futureE) ) / ( 1- ecc * np.cos(futureE) )).to(u.km/u.s).value, \
+                    (( meanmotion * parameter *np.cos(futureE) ) / ( 1 - ecc * np.cos(futureE) )).to(u.km/u.s).value
+    elif ecc > 1.0:
+        futurevel[0], futurevel[1] = (( -meanmotion * sma * np.sinh(futureE) ) / ( 1- ecc * np.cosh(futureE) )).to(u.km/u.s).value, \
+                    (( meanmotion * parameter *np.cosh(futureE) ) / ( 1 - ecc * np.cosh(futureE) )).to(u.km/u.s).value
+    futurevel = rotate_z(futurevel, np.radians(argp))
+    futurevel = rotate_x(futurevel, np.radians(inc))
+    futurevel = rotate_z(futurevel, np.radians(lon))
+    acc = (futurevel-vel)/deltat.value
+    
+    return np.transpose(pos)*u.au, np.transpose(vel)*(u.km/u.s), np.transpose(acc)*(u.km/u.s/u.yr)
+
 def kepler_advancer(ro, vo, t, k, to = 0):
     ''' Initial value problem solver.  Given an initial position and
         velocity vector (in 2 or 3 dimensions; in any reference frame
@@ -3051,6 +3236,9 @@ def keplerian_to_cartesian_planeoforbit(sma,ecc,meananom,kep):
     pos[0], pos[1] = (sma*(np.cos(E) - ecc)).value, (sma*np.sqrt(1-ecc**2)*np.sin(E)).value
         
     return pos
+
+
+
 
 ############################################################################################################
 #################################### Orbit Fraction ########################################################
@@ -3809,7 +3997,7 @@ def GetFWHMofPSFinImageFromGaussianFit(im):
 ####################################### Radial Profile ##################################################
 ############################################################################################################
 
-def radial_data(data,annulus_width=1,working_mask=None,x=None,y=None,rmax=None):
+def radial_data(data,annulus_width=1,working_mask=None,x='None',y='None',rmax=None):
     """
     From : https://www.astrobetter.com/wiki/python_radial_profiles
     By Ian J Crossfield
@@ -3874,7 +4062,7 @@ def radial_data(data,annulus_width=1,working_mask=None,x=None,y=None,rmax=None):
         working_mask = ny.ones(data.shape,bool)
     
     npix, npiy = data.shape
-    if x==None or y==None:
+    if np.any(x=='None') or np.any(y=='None'):
         x1 = ny.arange(-npix/2.,npix/2.)
         y1 = ny.arange(-npiy/2.,npiy/2.)
         x,y = ny.meshgrid(y1,x1)
@@ -3977,6 +4165,26 @@ def CenteredDistanceMatrix(n, ny = None, returnmesh = False):
         return r, xx, yy
     return r 
 
+def OffCenterDistanceMatrix(x, y, nx, ny, returnmesh = False):
+    ''' Creates 2d array of the distance of each element from the center
+
+    Parameters
+    ----------
+        n : flt
+            x-dimension of 2d array
+        ny : flt (optional)
+            optional y-dimension of 2d array.  If not provided, array is square of dimension nxn
+    
+    Returns
+    -------
+        2d matrix of distance from center
+    '''
+    xx,yy = np.meshgrid(np.arange(nx)-x,np.arange(ny)-y)
+    r=np.hypot(xx,yy)
+    if returnmesh:
+        return r, xx, yy
+    return r 
+
 def MakeRadialSubtractionMask(shape,r0,r1,phi0,phi1,inside_value = 1, outside_value = 0):
     ''' Make a mask that cuts out a region of radius r0<r<r1 and angle phi0<phi<phi1
     Args:
@@ -3999,12 +4207,39 @@ def MakeRadialSubtractionMask(shape,r0,r1,phi0,phi1,inside_value = 1, outside_va
     mask = np.array(mask, dtype=bool)
     return mask
 
-def SubtractRadProfile(im, boolmask):
+def SubtractCenteredRadProfile(im, boolmask):
     from myastrotools.tools import CenteredDistanceMatrix, radial_data
     from scipy.interpolate import interp1d
     r = CenteredDistanceMatrix(im.shape[0], returnmesh = False)
-    r = r * boolmask
-    radial_profile = radial_data(im,annulus_width=1,working_mask=boolmask,x=None,y=None,rmax=None)
+    if np.any(boolmask==None):
+        pass
+    else:
+        r = r * boolmask
+    radial_profile = radial_data(im,annulus_width=1,working_mask=boolmask,x='None',y='None',rmax=None)
+    maxr = np.max([np.max(r),len(radial_profile.median)])
+    x = np.arange(maxr)
+    rflat = np.int_(r.flat)
+    f = interp1d(x, radial_profile.median)
+    p = f(np.int_(r.flat)).reshape(r.shape)
+    imsub = im - p
+    return imsub
+
+def SubtractOffCenterRadProfile(im, x, y, boolmask):
+    from myastrotools.tools import OffCenterDistanceMatrix, radial_data
+    from scipy.interpolate import interp1d
+    nx, ny = im.shape
+    xx,yy = np.meshgrid(np.arange(nx)-x,np.arange(ny)-y)
+
+    r = OffCenterDistanceMatrix(x, y, nx, ny, returnmesh = False)
+    if np.any(boolmask==None):
+        pass
+    else:
+        r = r * boolmask
+
+    from myastrotools.tools import radial_data
+    from scipy.interpolate import interp1d
+    radial_profile = radial_data(im,annulus_width=1,working_mask=None,x=xx,y=yy,rmax=None)
+    
     maxr = np.max([np.max(r),len(radial_profile.median)])
     x = np.arange(maxr)
     rflat = np.int_(r.flat)
@@ -4179,9 +4414,9 @@ def LoadElBadryCatalog():
 ############################################################################################################
 filters = {'z':0.908,'i':0.764,'r':0.613,'g':0.527}
 
+###################### Registering using DAO Starfinder unsat images ######################################
 def GetStarLocation(im, lamb_cent_um, primary_diameter_m, platescale_as_per_pixel, threshold):
     from photutils.detection import DAOStarFinder
-    xc,yc = 0.5*(im.shape[0]-1),0.5*(im.shape[1]-1)
     fwhm = 0.206*lamb_cent_um/primary_diameter_m
     fwhm_pix = fwhm/platescale_as_per_pixel
     daofind = DAOStarFinder(fwhm=fwhm_pix, threshold=threshold) 
@@ -4230,8 +4465,8 @@ def ShiftImage(im, dx = None, dy = None, xc = None, yc = None, center = None,
 
     Returns:
     --------
-    imrot : 2d arr 
-       rotated image with north up east left
+    imshift : 2d arr 
+       shifted image
     """
     import cv2
     
@@ -4268,6 +4503,7 @@ def ShiftImage(im, dx = None, dy = None, xc = None, yc = None, center = None,
     imshift = cv2.warpAffine(im, translation_matrix, (num_cols, num_rows), 
                              flags=intp, borderMode=bm, borderValue=cval)  
     return imshift
+
 
 def RotateImage(image, parang, rotationoffset, center = None, interp = 'bicubic', 
                 bordermode = 'constant', cval = 0, scale = 1):
@@ -4337,6 +4573,220 @@ def RotateImage(image, parang, rotationoffset, center = None, interp = 'bicubic'
 
     return imrot
 
+################# Registering sat/coron images: #################################################################
+def CrossCorrelateOnDMSpikes(ref, target, refstarloc, targetstarloc, targetoffset, DMEllipseCenters, DMEllipseAngles, 
+                             ellwidth = 58, ellheight = 28):
+    '''Register a set of saturated or coronagraph MagAO-X images using cross correlation on DM spikes.
+    This function performs cross correlation by:
+     - Subtract radial profile from ref anf target image
+     - Mask everything in both images except the DM spikes using an elliptical shaped mask
+     - Normalize both images
+     - Apply Tukey window function to mask to smooth edges
+     - Cross correlate masked images to get x and y offset values using image-registration package
+      and chi2_shift function
+
+    Args:
+        ref (2d arr): reference image to cross corrlate against
+        target (2d arr): target image to be registered
+        refstarloc (tuple): [x,y] approximate location of star in reference image
+        targetstarloc (tuple): [x,y] approximate location of star in target image
+        targetoffset (tuple): [x,y] approximate offset between ref and target star
+        DMEllipseCenters (list of tuples): list of (x,y) approximate locations of the
+            DM spike centers
+        DMEllipseAngles (list): list of rotation angles in degrees for DM spike ellipses, 
+            with 0 being aligned with the x axis (horizontal orientation) and 90 being vertical
+            orientaion
+        ellwidth (int): ellipse mask width, Default set to first order spike width
+        ellheight (int): ellipse height, Default set to first order spike height
+
+    Returns:
+        float: x offset
+        float: y offset
+        float: x offset error
+        float: y offset error
+    '''
+    # subtract radial profile:
+    from myastrotools.tools import SubtractOffCenterRadProfile, GetImageWithinPatch, ShiftImage
+    from skimage.filters import window
+    from scipy import ndimage
+    target_radsub = SubtractOffCenterRadProfile(target, targetstarloc[0], targetstarloc[1], np.ones(target.shape))
+    ref_radsub = SubtractOffCenterRadProfile(ref, refstarloc[0], refstarloc[1], np.ones(target.shape))
+
+    # mask:
+    mask = np.zeros(ref_radsub.shape)
+    from matplotlib.patches import Ellipse
+    for i in range(len(DMEllipseAngles)):
+        ell = Ellipse(DMEllipseCenters[i],width=ellwidth,height=ellheight,angle=DMEllipseAngles[i])
+        indicies = GetImageWithinPatch(ref_radsub, ell)
+        mask[indicies] = 1
+
+    ref_masked = mask*ref_radsub
+    # offset reference mask to align with target star:
+    targetmask = ShiftImage(mask, dx = targetoffset[0], dy = targetoffset[1])
+    target_masked = targetmask*target_radsub
+
+    # normalize:
+    ref_normed = (ref_masked - np.mean(ref_masked)) / (np.std(ref_masked)**2)
+    target_normed = (target_masked - np.mean(target_masked)) / (np.std(target_masked)**2)
+
+    # apply window function by convolving mask with tukey window kernel:
+    window_kernel = np.ones((21,21))
+    window_kernel = window_kernel * window(("tukey", 0.1), window_kernel.shape)
+    windowmask = ndimage.convolve(mask, window_kernel, mode='constant', cval=0.0)
+    windowmask = windowmask/np.max(windowmask)
+    ref_windowed = windowmask*ref_normed
+
+    windowmask = ndimage.convolve(targetmask, window_kernel, mode='constant', cval=0.0)
+    windowmask = windowmask/np.max(windowmask)
+    target_windowed = windowmask*target_normed
+
+    from image_registration import chi2_shift
+    xoff, yoff, exoff, eyoff = chi2_shift(ref_windowed, target_windowed, err=None, upsample_factor='auto', boundary='constant',
+                   nthreads=1, use_numpy_fft=False, zeromean=False, nfitted=2,
+                   verbose=False, return_error=True, return_chi2array=False,
+                   max_auto_size=512, max_nsig=1.1)
+    
+    return xoff, yoff, exoff, eyoff
+
+def ShiftImageUsingCrossCorr(ref, target, refstarloc, targetstarloc, targetoffset, DMEllipseCenters, DMEllipseAngles, 
+                             ellwidth = 58, ellheight = 28):
+    '''Register a set of saturated or coronagraph MagAO-X images using cross correlation on DM spikes.
+    This function performs cross correlation by:
+     - Subtract radial profile from ref anf target image
+     - Mask everything in both images except the DM spikes using an elliptical shaped mask
+     - Normalize both images
+     - Apply Tukey window function to mask to smooth edges
+     - Cross correlate masked images to get x and y offset values using image-registration package
+      and chi2_shift function
+     - Shift image using scipy ndimage
+
+    Args:
+        ref (2d arr): reference image to cross corrlate against
+        target (2d arr): target image to be registered
+        refstarloc (tuple): [x,y] approximate location of star in reference image
+        targetstarloc (tuple): [x,y] approximate location of star in target image
+        targetoffset (tuple): [x,y] approximate offset between ref and target star
+        DMEllipseCenters (list of tuples): list of (x,y) approximate locations of the
+            DM spike centers
+        DMEllipseAngles (list): list of rotation angles in degrees for DM spike ellipses, 
+            with 0 being aligned with the x axis (horizontal orientation) and 90 being vertical
+            orientaion
+        ellwidth (int): ellipse mask width, Default set to first order spike width
+        ellheight (int): ellipse height, Default set to first order spike height
+
+    Returns:
+        2d arr: shifted target image
+    '''
+    xoff, yoff, exoff, eyoff = CrossCorrelateOnDMSpikes(ref, target, refstarloc, targetstarloc, targetoffset, 
+                                                    DMEllipseCenters, DMEllipseAngles, 
+                                                    ellwidth = ellwidth, ellheight = ellheight)
+    from scipy.ndimage import shift
+    imshift = shift(target,
+                    shift=(-yoff, -xoff), mode="nearest")
+    return imshift
+
+def GetCrossCorrUncertainty(stack, DMEllipseCenters, DMEllipseAngles, ellwidth = 58, ellheight = 28, NSamples = 100):
+    ''' Use bootstraping to estimate the subpixel uncertainty on the supixel registration using cross correlation on 
+    DM spikes.
+
+    Args:
+        stack (3d arr): stack of centered registered images
+        DMEllipseCenters (list of tuples): list of (x,y) approximate locations of the
+            DM spike centers
+        DMEllipseAngles (list): list of rotation angles in degrees for DM spike ellipses, 
+            with 0 being aligned with the x axis (horizontal orientation) and 90 being vertical
+            orientaion
+        ellwidth (int): ellipse mask width, Default set to first order spike width
+        ellheight (int): ellipse height, Default set to first order spike height
+        NSamples (int): number of trails to repeat boostraping
+
+    Returns:
+        float: mean offset in x, should be near zero
+        float: std dev in x
+        float: mean offset in y, should be near zero
+        float: std dev in y
+    
+    '''
+    # Make median image as ~infinited S/N image and will serve as refernce image
+    median = np.median(stack, axis=0)
+    # Compute the per-pixel standard deviation as the estimate of noise in each pixel
+    std = np.std(stack, axis=0)
+    # set up values for cross corr function:
+    center = [0.5*(ref.shape[0]-1), 0.5*(ref.shape[1]-1)]
+    refstarloc = [center[0], center[1]]
+    targetstarloc = [center[0], center[1]]
+    targetoffset = [0.0001,0.0001]
+    # make list to store results:
+    xoffarr, yoffarr = [], []
+    # for N interations:
+    for i in range(NSamples):
+        # Sample the noise in each pixel from a Guassian centered at the median value with the pixel std dev:
+        noisesample = np.random.normal(median.flatten(), std.flatten())
+        noisesample = noisesample.reshape(median.shape)
+        # Perform x corr on noisy image to median image
+        xoff, yoff, exoff, eyoff = CrossCorrelateOnDMSpikes(median, noisesample, refstarloc, targetstarloc, targetoffset, 
+                                                            DMEllipseCenters, DMEllipseAngles, 
+                                                            ellwidth = ellwidth, ellheight = ellheight)
+        # store the results
+        xoffarr.append(xoff)
+        yoffarr.append(yoff)
+        update_progress(i,NSamples)
+    # return mean and std for offset lists:
+    return np.mean(xoffarr), np.std(xoffarr), np.mean(yoffarr), np.std(yoffarr)
+
+##############################################################################################
+# Matrices for Non-square pixel image scale and rotate (especially for MagAO-X and Long et al. 2025)
+##############################################################################################
+def GetCenter(image):
+    return [0.5*(image.shape[1] - 1), 0.5*(image.shape[0] - 1)]
+
+def RotateImageMatrix(theta_rad: float) -> np.ndarray:
+    '''Transform matrix taking [x, y, 1] -> [x', y', 1] where (x', y') are
+    rotated CW by theta so an image gets rotated CCW'''
+    return np.array([
+        [np.cos(-theta_rad), -np.sin(-theta_rad), 0],
+        [np.sin(-theta_rad), np.cos(-theta_rad), 0],
+        [0, 0, 1]
+    ])
+
+def TranslateImageMatrix(dx: float, dy: float) -> np.ndarray:
+    '''Transform matrix taking [x, y, 1] -> [x - dx, y - dy, 1]
+    so that an image feature at (x, y) is translated to (x + dx, y + dy)'''
+    return np.array([
+        [1, 0, -dx],
+        [0, 1, -dy],
+        [0, 0, 1]
+    ])
+
+def ScaleImageMatrix(sx: float, sy: float) -> np.ndarray:
+    '''Transform matrix taking [x, y, 1] -> [x / sx, y / sy, 1]
+    so that an image feature at (x, y) is scaled to (sx * x, sy * y)'''
+    return np.array([
+        [1/sx, 0, 0],
+        [0, 1/sy, 0],
+        [0, 0, 1]
+    ])
+
+def CenterXY(im_shape: tuple[int, int]) -> tuple[float, float]:
+    '''Pixel coordinates for the center of `im` in (x, y) order'''
+    return (im_shape[1] - 1) / 2, (im_shape[0] - 1) / 2
+
+def RotateScaleAboutCenterMatrix(src_shape, dest_shape, sx=1.0, sy=1.0, theta_rad=0.0):
+    '''Transform matrix taking [x, y, 1] -> [x', y', 1]
+    so that an image is scaled from its center (rather than the origin) and rotated CCW by theta'''
+    cx_src, cy_src = CenterXY(src_shape)
+    cx_dest, cy_dest = CenterXY(dest_shape)
+    return (# move center to origin:
+        TranslateImageMatrix(-cx_src, -cy_src) @ 
+        # scale the image:
+        ScaleImageMatrix(sx, sy) @ 
+        # rotate the image:
+        RotateImageMatrix(theta_rad) @ 
+        # move center back to center of destination image:
+        TranslateImageMatrix(cx_dest, cy_dest)
+    )
+
+###############################################################################
 
 def MakeImageStack(image_list, center_wavelength, center_image = True,
                    flip_image = False, rotate_image = False, rotationoffset = None):
@@ -4492,7 +4942,8 @@ def ComputeKLIPBasisSet(ref_psfs, K_klip, return_cov = False,
     # compute eigenvalues (lambda) and corresponding eigenvectors (c)
     # of covariance matrix.  Compute only the eigenvalues/vectors up to the
     # desired number of bases K_klip.
-    lamb,c = eigh(cov, eigvals = (N-np.max(K_klip),N-1))
+    # lamb,c = eigh(cov, eigvals = (N-np.max(K_klip),N-1)) # deprecated
+    lamb,c = eigh(cov, subset_by_index = (N-np.max(K_klip),N-1))
     # np.cov returns eigenvalues/vectors in increasing order, so
     # we need to reverse the order:
     index = np.flip(np.argsort(lamb))
@@ -5131,10 +5582,10 @@ def freedman_diaconis(array):
     n = int(((np.max(array) - np.min(array)) / bin_width)+1)
     return bin_width, n
 
-def mode(array):
+def mode(array, bins = 'fd'):
     import numpy as np
     from myastrotools.tools import freedman_diaconis
-    n, bins = np.histogram(array, bins='fd', density=True)
+    n, bins = np.histogram(array, bins=bins, density=True)
     max_bin = np.max(n)
     bin_inner_edge = np.where(n==max_bin)[0]
     bin_outer_edge = np.where(n==max_bin)[0]+1
@@ -5177,7 +5628,8 @@ def ci(array,interval):
 
 def min_credible_interval(x, alpha):
     """
-    Returns a minimum credible interval for Bayesian posterior
+    Returns a minimum credible interval for Bayesian posterior, aka High Density Interval 
+    (See https://towardsdatascience.com/bayesian-credible-intervals-simply-explained-24989c9259a3/)
     Args:
         x (1d float array): array of posterior values
         alpha (float): decimal representing desired probability of Type 1 error. 
@@ -5207,6 +5659,39 @@ def min_credible_interval(x, alpha):
     hdi_min = x[min_idx]
     hdi_max = x[min_idx+interval_idx_inc]
     return hdi_min, hdi_max
+
+def CredibleInterval(data, credible_interval = 0.95):
+    ''' Returns the Bayseian credilbe interval, the range of values containing XX% of the posterior distribution
+    See https://towardsdatascience.com/bayesian-credible-intervals-simply-explained-24989c9259a3/
+
+    Args:
+        data (arr): posterior distribution of value
+        credible_interval (float): interval containing XX% of the posterior distribution. Default = 0.95
+
+    Returns:
+        float: lower end of range
+        float: upper end of range
+    '''
+    # Sort data to put posterior in increasing order:
+    data = np.sort(data)
+    # compute distribution:
+    hist,bins = np.histogram(data, bins = 1000, density=True)
+    # divide by the sum to make it a PDF that sums to one:
+    hist = hist/np.sum(hist)
+    credible_interval_index = []
+    # Compute upper and lower bounds
+    credible_interval = [(1-credible_interval)/2,credible_interval + (1-credible_interval)/2]
+    total = 0
+    # for each step in the PDF:
+    for i,prob in enumerate(hist):
+        # add the probability to the total probability:
+        total += prob
+        # If the probability is higher than the lower bound and lower than the upper bound:
+        if total < credible_interval[1] and total > credible_interval[0]:
+            # count it
+            credible_interval_index.append(i)
+    # return the values where the total first crossed the lower bound and just before it crossed the upper bound
+    return bins[credible_interval_index[0]], bins[credible_interval_index[-1]]
 
 
 
@@ -5292,11 +5777,11 @@ class Clio39Filter(object):
 class NIRC2JFilter(object):
     def __init__(self):
         import os
-        #file = os.path.join(os.path.dirname(__file__), 'filter_curves/nirc2_j.csv')
-        file = '/Users/loganpearce/Dropbox/astro_packages/myastrotools/myastrotools/filter_curves/nirc2_j.csv'
+        file = os.path.join(os.path.dirname(__file__), 'filter_curves/nirc2_j.csv')
+        #file = '/Users/loganpearce/Dropbox/astro_packages/myastrotools/myastrotools/filter_curves/nirc2_j.csv'
         f = pd.read_csv(file, comment='#')
         self.wavelength = np.array(f['Wavelength'])
-        self.transmission = (np.array(f['Transmission']) / np.max(np.array(f['Transmission'])))/ 100
+        self.transmission = (np.array(f['Transmission']) / np.max(np.array(f['Transmission'])))
         self.wavelength_unit = u.um
         self.central_wavelength = np.round(np.sum(self.wavelength*self.transmission) / np.sum(self.transmission), decimals = 3)
         eff_wavelength = np.round(np.sum(self.transmission) / np.sum(self.transmission * (1/self.wavelength**2)), 
@@ -5314,11 +5799,11 @@ class NIRC2JFilter(object):
 class NIRC2HFilter(object):
     def __init__(self):
         import os
-        #file = os.path.join(os.path.dirname(__file__), 'filter_curves/nirc2_h.csv')
-        file = '/Users/loganpearce/Dropbox/astro_packages/myastrotools/myastrotools/filter_curves/nirc2_h.csv'
+        file = os.path.join(os.path.dirname(__file__), 'filter_curves/nirc2_h.csv')
+        #file = '/Users/loganpearce/Dropbox/astro_packages/myastrotools/myastrotools/filter_curves/nirc2_h.csv'
         f = pd.read_csv(file, comment='#')
         self.wavelength = np.array(f['Wavelength'])
-        self.transmission = (np.array(f['Transmission'])  / np.max(np.array(f['Transmission']))) / 100
+        self.transmission = (np.array(f['Transmission'])  / np.max(np.array(f['Transmission']))) 
         self.wavelength_unit = u.um
         self.central_wavelength = np.round(np.sum(self.wavelength*self.transmission) / np.sum(self.transmission), decimals = 3)
         eff_wavelength = np.round(np.sum(self.transmission) / np.sum(self.transmission * (1/self.wavelength**2)), 
@@ -5339,7 +5824,7 @@ class NIRC2KFilter(object):
         file = os.path.join(os.path.dirname(__file__), 'filter_curves/nirc2_k.csv')
         f = pd.read_csv(file, comment='#')
         self.wavelength = np.array(f['Wavelength'])
-        self.transmission = (np.array(f['Transmission'])  / np.max(np.array(f['Transmission']))) / 100
+        self.transmission = (np.array(f['Transmission'])  / np.max(np.array(f['Transmission']))) 
         self.wavelength_unit = u.um
         self.central_wavelength = np.round(np.sum(self.wavelength*self.transmission) / np.sum(self.transmission), decimals = 3)
         eff_wavelength = np.round(np.sum(self.transmission) / np.sum(self.transmission * (1/self.wavelength**2)), 
@@ -5457,7 +5942,7 @@ class SloangFilter(object):
     def __init__(self):
         import os
         file = os.path.join(os.path.dirname(__file__), 'filter_curves/SLOAN_SDSS.gprime_filter.dat')
-        f = pd.read_table(file, comment='#', delim_whitespace=True, names=['wavelength','transmission'])
+        f = pd.read_table(file, comment='#', sep='\\s+', names=['wavelength','transmission'])
         self.wavelength = np.array(f['wavelength'])
         self.transmission = np.array(f['transmission']) / np.max(np.array(f['transmission']))
         self.wavelength_unit = u.AA
@@ -5478,7 +5963,7 @@ class SloaniFilter(object):
     def __init__(self):
         import os
         file = os.path.join(os.path.dirname(__file__), 'filter_curves/SLOAN_SDSS.iprime_filter.dat')
-        f = pd.read_table(file, comment='#', delim_whitespace=True, names=['wavelength','transmission'])
+        f = pd.read_table(file, comment='#', sep='\\s+', names=['wavelength','transmission'])
         self.wavelength = np.array(f['wavelength'])
         self.transmission = np.array(f['transmission']) / np.max(np.array(f['transmission']))
         self.wavelength_unit = u.AA
@@ -5499,7 +5984,7 @@ class SloanrFilter(object):
     def __init__(self):
         import os
         file = os.path.join(os.path.dirname(__file__), 'filter_curves/SLOAN_SDSS.rprime_filter.dat')
-        f = pd.read_table(file, comment='#', delim_whitespace=True, names=['wavelength','transmission'])
+        f = pd.read_table(file, comment='#', sep='\\s+', names=['wavelength','transmission'])
         self.wavelength = np.array(f['wavelength'])
         self.transmission = np.array(f['transmission']) / np.max(np.array(f['transmission']))
         self.wavelength_unit = u.AA
@@ -5520,7 +6005,7 @@ class SloanuFilter(object):
     def __init__(self):
         import os
         file = os.path.join(os.path.dirname(__file__), 'filter_curves/SLOAN_SDSS.uprime_filter.dat')
-        f = pd.read_table(file, comment='#', delim_whitespace=True, names=['wavelength','transmission'])
+        f = pd.read_table(file, comment='#', sep='\\s+', names=['wavelength','transmission'])
         self.wavelength = np.array(f['wavelength'])
         self.transmission = np.array(f['transmission'])  / np.max(np.array(f['transmission']))
         self.wavelength_unit = u.AA
@@ -5541,10 +6026,34 @@ class SloanzFilter(object):
     def __init__(self):
         import os
         #file = os.path.join(os.path.dirname(__file__), 'filter_curves/SLOAN_SDSS.zprime_filter.dat')
-        file = "/Users/loganpearce/Dropbox/astro_packages/myastrotools/myastrotools/filter_curves/Sloan_z.txt"
-        f = pd.read_csv(file, comment='#', delim_whitespace=True, names=['wavelength','transmission'])
+        file = os.path.join(os.path.dirname(__file__), 'filter_curves/z_SDSS.dat')
+        #file = "/Users/loganpearce/Dropbox/astro_packages/myastrotools/myastrotools/filter_curves/Sloan_z.txt"
+        f = pd.read_csv(file, comment='#', sep='\\s+', names=['wavelength','transmission'])
         self.wavelength = np.array(f['wavelength'])
-        self.transmission = ( np.array(f['transmission'])  / np.max(np.array(f['transmission']))) / 100
+        self.transmission = ( np.array(f['transmission'])  / np.max(np.array(f['transmission'])))
+        self.wavelength_unit = u.nm
+        self.central_wavelength = np.round(np.sum(self.wavelength*self.transmission) / np.sum(self.transmission), decimals = 3)
+        eff_wavelength = np.round(np.sum(self.transmission) / np.sum(self.transmission * (1/self.wavelength**2)), 
+                          decimals = 3)
+        self.effective_wavelength = np.sqrt(eff_wavelength)
+        from myastrotools.tools import GetFWHM, GetEffectiveWidth
+        fwhm = GetFWHM(self.wavelength,self.transmission)
+        self.half_max = fwhm[3]
+        self.fwhm = fwhm[0]
+        self.half_max_low = fwhm[1]
+        self.half_max_high = fwhm[2]
+        self.eff_width = GetEffectiveWidth(self.wavelength, self.transmission)
+        self.label = r'z$^{\prime}$'
+
+class MKOYFilter(object):
+    def __init__(self):
+        import os
+        #file = os.path.join(os.path.dirname(__file__), 'filter_curves/SLOAN_SDSS.zprime_filter.dat')
+        file = os.path.join(os.path.dirname(__file__), 'filter_curves/z_SDSS.dat')
+        #file = "/Users/loganpearce/Dropbox/astro_packages/myastrotools/myastrotools/filter_curves/Sloan_z.txt"
+        f = pd.read_csv(file, comment='#', sep='\\s+', names=['wavelength','transmission'])
+        self.wavelength = np.array(f['wavelength'])
+        self.transmission = ( np.array(f['transmission'])  / np.max(np.array(f['transmission'])))
         self.wavelength_unit = u.nm
         self.central_wavelength = np.round(np.sum(self.wavelength*self.transmission) / np.sum(self.transmission), decimals = 3)
         eff_wavelength = np.round(np.sum(self.transmission) / np.sum(self.transmission * (1/self.wavelength**2)), 
@@ -5563,7 +6072,7 @@ class BesselBFilter(object):
     def __init__(self):
         import os
         file = os.path.join(os.path.dirname(__file__), 'filter_curves/Bessel_B.txt')
-        f = pd.read_table(file, comment='#', delim_whitespace=True, names=['wavelength','transmission'])
+        f = pd.read_table(file, comment='#', sep='\\s+', names=['wavelength','transmission'])
         self.wavelength = np.array(f['wavelength'])
         self.transmission = np.array(f['transmission']) / 100
         self.transmission = self.transmission/max(self.transmission)
@@ -5581,7 +6090,7 @@ class BesselIFilter(object):
     def __init__(self):
         import os
         file = os.path.join(os.path.dirname(__file__), 'filter_curves/Bessel_I.txt')
-        f = pd.read_table(file, comment='#', delim_whitespace=True, names=['wavelength','transmission'])
+        f = pd.read_table(file, comment='#', sep='\\s+', names=['wavelength','transmission'])
         self.wavelength = np.array(f['wavelength'])
         self.transmission = np.array(f['transmission']) / 100
         self.transmission = self.transmission/max(self.transmission)
@@ -5599,7 +6108,7 @@ class BesselRFilter(object):
     def __init__(self):
         import os
         file = os.path.join(os.path.dirname(__file__), 'filter_curves/Bessel_R.txt')
-        f = pd.read_table(file, comment='#', delim_whitespace=True, names=['wavelength','transmission'])
+        f = pd.read_table(file, comment='#', sep='\\s+', names=['wavelength','transmission'])
         self.wavelength = np.array(f['wavelength'])
         self.transmission = np.array(f['transmission']) / 100
         self.transmission = self.transmission/max(self.transmission)
@@ -5617,7 +6126,7 @@ class BesselUFilter(object):
     def __init__(self):
         import os
         file = os.path.join(os.path.dirname(__file__), 'filter_curves/Bessel_U.txt')
-        f = pd.read_table(file, comment='#', delim_whitespace=True, names=['wavelength','transmission'])
+        f = pd.read_table(file, comment='#', sep='\\s+', names=['wavelength','transmission'])
         self.wavelength = np.array(f['wavelength'])
         self.transmission = np.array(f['transmission']) / 100
         self.transmission = self.transmission/max(self.transmission)
@@ -5635,7 +6144,7 @@ class BesselVFilter(object):
     def __init__(self):
         import os
         file = os.path.join(os.path.dirname(__file__), 'filter_curves/Bessel_V.txt')
-        f = pd.read_table(file, comment='#', delim_whitespace=True, names=['wavelength','transmission'])
+        f = pd.read_table(file, comment='#', sep='\\s+', names=['wavelength','transmission'])
         self.wavelength = np.array(f['wavelength'])
         self.transmission = np.array(f['transmission']) / 100
         self.transmission = self.transmission/max(self.transmission)
@@ -5653,7 +6162,7 @@ class JohnsonBFilter(object):
     def __init__(self):
         import os
         file = os.path.join(os.path.dirname(__file__), 'filter_curves/Generic_Johnson.B.dat')
-        f = pd.read_table(file, comment='#', delim_whitespace=True, names=['wavelength','transmission'])
+        f = pd.read_table(file, comment='#', sep='\\s+', names=['wavelength','transmission'])
         self.wavelength = np.array(f['wavelength'])
         self.transmission = np.array(f['transmission']) / 100
         self.transmission = self.transmission/max(self.transmission)
@@ -5671,7 +6180,7 @@ class JohnsonVFilter(object):
     def __init__(self):
         import os
         file = os.path.join(os.path.dirname(__file__), 'filter_curves/Generic_Johnson.V.dat')
-        f = pd.read_table(file, comment='#', delim_whitespace=True, names=['wavelength','transmission'])
+        f = pd.read_table(file, comment='#', sep='\\s+', names=['wavelength','transmission'])
         self.wavelength = np.array(f['wavelength'])
         self.transmission = np.array(f['transmission']) / 100
         self.transmission = self.transmission/max(self.transmission)
@@ -5758,6 +6267,27 @@ class CousinsIFilter(object):
         self.half_max_high = fwhm[2]
         self.eff_width = GetEffectiveWidth(self.wavelength, self.transmission)
 
+class GaiaPassbands(object):
+    def __init__(self):
+        import os
+        file = os.path.join(os.path.dirname(__file__), 'filter_curves/GaiaEDR3_passbands_zeropoints_version2/passband.dat')
+        f = pd.read_csv(file, sep='\\s+',
+                            names=['wave','G','e_G','BP','e_BP','RP','e_RP'])
+        self.wavelength = np.array(f['wave'])
+        G = f['G']
+        G[np.where(G >= 99)] = 0
+        self.G = np.array(G)
+        self.G_norm = G/max(G)
+        BP = f['BP']
+        BP[np.where(BP >= 99)] = 0
+        self.BP = np.array(BP)
+        self.BP_norm = BP/max(BP)
+        RP = f['RP']
+        RP[np.where(RP >= 99)] = 0
+        self.RP = np.array(RP)
+        self.RP_norm = RP/max(RP)
+        self.wavelength_unit = u.nm
+
 def Wright2004MainSequencePolynomialFit(BminusV = np.linspace(0,1.75,1000)):
     ''' A functional form polynomial fit to the Hipparcos main sequence from 
         Wright 2004 https://iopscience.iop.org/article/10.1086/423221/pdf
@@ -5777,7 +6307,7 @@ def Wright2004MainSequencePolynomialFit(BminusV = np.linspace(0,1.75,1000)):
     return BminusV, M
 
 def VegaToAB(filt):
-    ''' The SDSS system uses AB mags not Vega mags.  To convert flux to Vega mags, add this  
+    ''' The SDSS system uses AB mags not Vega mags.  To convert Vega mags to AB mag, add this  
     value to the Vega mag to convert to AB. These factors = AB - Vega
     From https://www.astronomy.ohio-state.edu/martini.10/usefuldata.html
     '''
@@ -5887,9 +6417,123 @@ def GetColorWAvgFilterMethod(spectrum_wavelength, spectrum_flux, filt1_wavelengt
     vegafilt2 = AverageFluxInFilter(vega['WAVELENGTH [um]'],vega['FLUX'], filt2_wavelength, filt2_transmission) 
     return -2.5*np.log10(modelfilt1/vegafilt1) - (-2.5*np.log10(modelfilt2/vegafilt2))
 
+
+def GaiaToSDSSCoeffs(filt):
+    coeffsDict = {
+        'r':[-0.12879,0.24662,-0.027464,-0.049465],
+        'i':[-0.29676,0.64728,-0.10141,0],
+        'g':[0.13518,-0.46245,-0.25171,0.021349]
+    }
+    return np.array(coeffsDict[filt])
+
+def GetGaiaIntoSDSSmags(G, bp_rp):
+    exp = np.array([0,1,2,3])
+    if bp_rp < 2.7 and bp_rp > 0.2:
+        coeffs = GaiaToSDSSCoeffs('r')
+        Gminusr = np.sum(coeffs * bp_rp**exp)
+        rmag = G - Gminusr
+    else:
+        rmag = np.nan
+        Gminusr = np.nan
+        
+    if bp_rp > 0 and bp_rp < 4.5:
+        coeffs = GaiaToSDSSCoeffs('i')
+        Gminusi = np.sum(coeffs * bp_rp**exp)
+        imag = G - Gminusi
+    else:
+        imag = np.nan
+        Gminusi = np.nan
+
+    if bp_rp > -0.5 and bp_rp < 2.0:
+        coeffs = GaiaToSDSSCoeffs('g')
+        Gminusg = np.sum(coeffs * bp_rp**exp)
+        gmag = G - Gminusg
+    else:
+        gmag = np.nan
+        Gminusg = np.nan
+
+    return rmag, imag, gmag, Gminusr, Gminusi, Gminusg
+
 ############################################################################################################
 ######################################## Reflected Light Funcs #############################################
 ############################################################################################################
+
+
+def EarthEqTotalIntellation(Rstar, Tstar, Rplanet, Sep):
+    ''' Scale incident power 
+    
+    Args:
+        Rstar (flt): Rsun
+        Tsat (flt): K
+        Rplanet (flt): Rearth
+        Sep (flt): AU
+
+    Returns:
+        flt: Incident power in Earth units
+    '''
+    return (Rstar*Rplanet/Sep)**2 * (Tstar/5778)**4
+
+def EarthEqIntellation(Rstar, Tstar, Sep):
+    ''' Scale incident power per unit area
+    
+    Args:
+        Rstar (flt): Rsun
+        Tsat (flt): K
+        Sep (flt): AU
+
+    Returns:
+        flt: Incident power in Earth units
+    '''
+    return (Rstar/Sep)**2 * (Tstar/5778)**4
+
+def GetHZ(StarTeff, StarRad, PlanetMass):
+    ''' Get the conservative habitable zone (inner edge: runaway greenhouse, outer edge: maximum greenhouse)
+    and optimistc habtiable zone (inner edge: recent Venus, outer edge: early Mars) using Eqn 4 and 5 of Kopparapu et al. 2014
+
+    Args:
+        StarTeff (flt): star effective temperature
+        StarRad (flt): star radius in solar radii
+        PlanetMass (flt): planet mass in Earth masses
+
+    Returns:
+        dict: inner and outer limits of consv and optimistic HZ in au
+    '''
+    PlanetMass = PlanetMass
+    koppDict = {
+        1:{'Seff':[1.776, 1.107, 0.356, 0.320],
+          'a':[2.136e-4, 1.332e-4, 6.17e-5, 5.547e-5],
+           'b':[2.533e-8, 1.58e-8, 1.698e-9, 1.526e-9],
+           'c':[-1.332e-11, -8.308e-12, -3.198e-12,-2.874e-12],
+           'd':[-3.097e-15, -1.931e-15, -5.575e-16, -5.011e-16]
+          },
+        5:{'Seff':[1.776, 1.188, 0.356, 0.320],
+          'a':[2.136e-4, 1.433e-4, 6.17e-5, 5.547e-5],
+           'b':[2.533e-8, 1.707e-8, 1.698e-9, 1.526e-9],
+           'c':[-1.332e-11, -8.968e-12, -3.198e-12,-2.874e-12],
+           'd':[-3.097e-15, -2.084e-15, -5.575e-16, -5.011e-16]
+          },
+        0.1:{'Seff':[1.776, 0.99, 0.356, 0.320],
+            'a':[2.136e-4, 1.209e-4, 6.17e-5, 5.547e-5],
+             'b':[2.533e-8, 1.404e-8, 1.698e-9, 1.526e-9],
+             'c':[-1.332e-11, -7.418e-12, -3.198e-12,-2.874e-12],
+             'd':[-3.097e-15, -1.713e-15, -5.575e-16, -5.011e-16]
+            }
+    }
+    keys = np.array([key for key in koppDict.keys()])
+    diff = np.abs(PlanetMass - keys)
+    key = keys[np.where(diff == min(diff))[0]]
+    sDict = koppDict[key[0]]
+    T_star = StarTeff - 5780
+
+    StarLum = (StarRad)**2 * (StarTeff/5780)**4
+
+    outDict = {}
+    keys = ['OptInner','ConsvInner','ConsvOuter','OptOuter']
+    for i in range(4):
+        Seff = sDict['Seff'][i] + sDict['a'][i]*T_star + sDict['b'][i]*T_star**2 + sDict['c'][i]*T_star**3 + sDict['d'][i]*T_star**4
+        d = (StarLum / Seff)**(0.5)
+        outDict.update({keys[i]:d})
+    return outDict
 
 def FluxLambda0(spectrum_wavelength,spectrum_flux, lambda_0):
     from scipy.interpolate import interp1d
@@ -5902,6 +6546,7 @@ def FluxLambda0(spectrum_wavelength,spectrum_flux, lambda_0):
 # Assume 0.5 geoetric albedo:
 def ComputeFluxRatio(Rp, sep, alpha, Ag = 0.5):
     ''' For a single planet compute planet/star flux ratio using Cahoy 2010 eqn 1
+    Ag = geometric albedo ~= 0.5 for gas giants, 0.3 for Earth
     '''
     angleterm = (np.sin(alpha) + (np.pi - alpha)*np.cos(alpha)) / np.pi
     Rp = Rp.to(u.km)
@@ -6124,10 +6769,20 @@ def MakeInteractiveSeparationContrastPlotOfNearbyRVPlanets(pl, alpha = 45, Ag = 
 def ComputeTeq(StarTeff, StarRad, sep, Ab = 0.3, fprime = 1/4):
     ''' from Seager 2016 Exoplanet Atmospheres eqn 3.9
     https://books.google.com/books?id=XpaYJD7IE20C
+    Ab = Bond albedo ~= 0.3 for all planets except Venus = 0.75 Mercury = 0.1
     '''
     StarRad = StarRad.to(u.km)
     sep = sep.to(u.km)
     return (StarTeff * np.sqrt(StarRad/sep) * ((fprime * (1 - Ab))**(1/4))).value
+
+def ComputeTimeAveTeq(sma, ecc, lum, Ab, beta = 0.75, eps = 1):
+    ''' From Mendez & Rivera-Valentin 2017
+    sma in au, lum in solar luminosities
+    '''
+    T0 = 278.5
+    exp = 1 - (1/16)*ecc**2 - (15/1024)*ecc**4
+    return T0 * ( ((1-Ab)*lum) / (beta*eps*(sma**2)) )**(0.25) * exp
+
 
 def GetPhaseAngle(MeanAnom, ecc, inc, argp):
     ''' Function for returning observed phase angle given orbital elements
@@ -6301,6 +6956,34 @@ def GetPhasesFromOrbit(sma,ecc,inc,argp,lon,Ms,Mp):
 
     return xskyplane, yskyplane, zskyplane, phases_array
 
+################### Picaso functions ################################
+
+def ComputeSMA(Teq, StarTeff, StarRad, Ab = 0.3, fprime = 1/4):
+    ''' Given a star's Teff and Rad, compute the separation that gives the 
+        specified equil temp.
+
+    Args:
+        Teq (flt): planet's equilibrium temperature
+        StarTeff (flt): Star's effective temperature
+        StarRad (astropy units object): Star's radius, must be an astropy units object
+        Ab (flt): Bond albedo, default = 0.3
+        fprime (flt): function for describing hemisphere heat distribution, default = 1/4
+    Returns
+        astropy units object: Planet-Star separation, an astropy units object
+    '''
+    import astropy.units as u
+    StarRad = StarRad.to(u.km)
+    sma = (StarTeff / Teq)**2 * ((fprime * (1 - Ab))**(1/2)) * StarRad
+    return sma.to(u.au)
+
+def GetAbundances(atm_df, n_mols = 10):
+    sort = np.argsort(atm_df.loc[0])[::-1]
+    highest_abundance = np.array(atm_df.keys()[sort])
+    highest_abundance = np.delete(highest_abundance,np.where(highest_abundance=='temperature'))
+    highest_abundance = np.delete(highest_abundance,np.where(highest_abundance=='pressure'))
+    highest_abundance = np.delete(highest_abundance,np.where(highest_abundance=='e-'))
+    mols = highest_abundance[:n_mols+1]
+    return mols
 
 
 def MakeModelPlanet(pdict, sdict, opacity_db,
@@ -6311,7 +6994,7 @@ def MakeModelPlanet(pdict, sdict, opacity_db,
                 cdict = None,
                 climate_pbottom = 2,
                 climate_ptop = -6, 
-                spectrum_wavelength_range = [0.5,1.8],
+                spectrum_wavelength_range = [0.3,2],
                 spectrum_calculation = 'reflected',
                 spectrum_resolution = 150,
                 add_clouds = True,
@@ -6793,7 +7476,538 @@ def MakeModelCloudyAndCloudFreeSpectra(savefiledirectory,
     
     return noclouds_spec_spectrum, 1e4/w_noclouds, f_noclouds, clouds_spec_spectrum, 1e4/w_clouds, f_clouds, fig
 
+def MakeCloudPlot(full_output):
+    ''' Make cloud diagnostic plots (jpi.cloud) with matplotlib instead of bokeh '''
+    fig,axes = plt.subplots(nrows=1, ncols=3, figsize = (12,6))
 
+    dat01 = full_output['layer']['cloud']
+    
+    ax = axes[0]
+    scat01 = np.flip(dat01['w0'],0)#[0:10,:]
+    wave = 1e4/full_output['wavenumber']
+    a = ax.imshow(scat01, extent=[min(wave), max(wave),
+        np.log10(full_output['layer']['pressure'][-1]), np.log10(full_output['layer']['pressure'][0])], aspect=0.5,
+                 cmap = 'inferno')
+    cbarax = fig.add_axes([0.158,0.9,0.165,0.04])
+    cbar = plt.colorbar(a, orientation='horizontal', cax=cbarax)
+    cbar.ax.set_title('Single Scattering Albedo', fontsize=15)
+    cbarax.xaxis.tick_top()
+    #cbarax.set_xticks([0,0.5,1])
+    ax.set_xlabel('Wavelength [um]')
+    ax.set_ylabel('log(Pressure) [bar]')
+    
+    ax = axes[1]
+    import matplotlib.colors as colors
+    scat01 = np.flip(dat01['opd']+1e-60,0)
+    a = ax.imshow(scat01, extent=[min(wave), max(wave),
+        np.log10(full_output['layer']['pressure'][-1]), np.log10(full_output['layer']['pressure'][0])], aspect=0.5,
+                 cmap = 'viridis', norm=colors.LogNorm(vmin=1e-8, vmax=scat01.max()))
+    cbarax = fig.add_axes([0.428,0.9,0.165,0.04])
+    cbar = plt.colorbar(a, orientation='horizontal', cax=cbarax)
+    cbar.ax.set_title('Cloud Optical Depth', fontsize=15)
+    cbarax.xaxis.tick_top()
+    #cbarax.set_xticks([0,0.5,1])
+    ax.set_xlabel('Wavelength [um]')
+    #ax.set_ylabel('log(Pressure) [bar]')
+    
+    ax = axes[2]
+    import matplotlib.colors as colors
+    scat01 = np.flip(dat01['g0']+1e-60,0)
+    a = ax.imshow(scat01, extent=[min(wave), max(wave),
+        np.log10(full_output['layer']['pressure'][-1]), np.log10(full_output['layer']['pressure'][0])], aspect=0.5,
+                 cmap = 'bone')
+    cbarax = fig.add_axes([0.703,0.9,0.165,0.04])
+    cbar = plt.colorbar(a, orientation='horizontal', cax=cbarax)
+    cbar.ax.set_title('Asymmetry Parameter', fontsize=15)
+    cbarax.xaxis.tick_top()
+    #cbarax.set_xticks([0,0.5,1])
+    ax.set_xlabel('Wavelength [um]')
+    
+    return fig
+
+def MakeCloudOPDBySpeciesPlot(full_output, fsed, kzz, mass, mass_unit, radius, radius_unit, mieff_directory,
+                             figsize = (8,8), gases = None, cmap='plasma'):
+    '''
+    Make a figure of optical depth as a function of pressure separated by chemical species
+    '''
+    import virga.justdoit as jdi
+    pressure = full_output['layer']['pressure']
+    temperature = full_output['layer']['temperature']
+    kz = np.zeros(len(full_output['layer']['pressure']))+ kzz
+    
+    metallicity = 1 #atmospheric metallicity relative to Solar
+    mean_molecular_weight = 2.2 # atmospheric mean molecular weight
+    if not gases:
+        recommended_gases = jdi.recommend_gas(pressure, temperature,
+                                         metallicity,mean_molecular_weight)
+    else:
+        recommended_gases = gases
+    if 'SiO2' in recommended_gases:
+        recommended_gases.remove('SiO2')
+    if 'tholin' in recommended_gases:
+        recommended_gases.remove('tholin')
+
+    print('plotting ',recommended_gases)
+    import matplotlib
+    cmap = matplotlib.colormaps.get_cmap(cmap)
+    colors = cmap(np.linspace(0,0.9,len(recommended_gases)))
+    
+    sum_planet = jdi.Atmosphere(recommended_gases,fsed=fsed,mh=metallicity,
+                     mmw = mean_molecular_weight)
+    sum_planet.gravity(mass = mass, mass_unit = mass_unit, radius = radius, radius_unit = radius_unit)
+    sum_planet.ptk(df = pd.DataFrame({'pressure':pressure, 'temperature':temperature,
+                               'kz':kz}))
+    all_out = sum_planet.compute(directory=mieff_directory, as_dict=True)
+    fig, ax = plt.subplots(figsize = figsize)
+    for i in range(len(recommended_gases)):
+        ax.plot(all_out['opd_by_gas'][:,i], pressure[:-1], label=recommended_gases[i], color=colors[i])
+    ax.legend()
+    ax.invert_yaxis()
+    ax.set_yscale('log')
+    ax.set_xscale('log')
+    ax.set_ylabel('Pressure [bar]')
+    ax.set_xlabel('Optical Depth')
+    return fig, all_out
+
+def heatmap_taus(full_output, R=0):
+    """
+    Plots a heatmap of the tau fields (taugas, taucld, tauray)
+    Same as picaso's jpi.heatmap_taus but theirs is weird.
+
+    Parameters
+    ----------
+    out : dict 
+        full_ouput dictionary
+    R : int 
+        Resolution to bin to (if zero, no binning)
+    """
+    from picaso.justdoit import mean_regrid
+    nrow = 1
+    ncol = 3 #at most 3 columns
+    fig = plt.figure(figsize=(6*ncol,4*nrow))
+    for it, itau in enumerate(['taugas','taucld','tauray']):
+        ax = fig.add_subplot(nrow,ncol,it+1)
+        tau_bin = []
+        for i in range(full_output[itau].shape[0]):
+            if R == 0 : 
+                x,y = full_output['wavenumber'], full_output[itau][i,:,0]
+            else: 
+                x,y = mean_regrid(full_output['wavenumber'],
+                                  full_output[itau][i,:,0], R=R)
+            tau_bin += [[y]]
+        tau_bin = np.array(tau_bin)
+        tau_bin[tau_bin==0]=1e-100
+        tau_bin = np.log10(tau_bin)[:,0,:]
+        X,Y = np.meshgrid(1e4/x,full_output['layer']['pressure'])
+        Z = tau_bin
+        pcm=ax.pcolormesh(X, Y, Z,shading='auto',cmap='RdBu_r')
+        cbar=fig.colorbar(pcm, ax=ax)
+        pcm.set_clim(-3.0, 3.0)
+        ax.set_title(itau)
+        ax.set_yscale('log')
+        ax.set_ylim([np.max(full_output['layer']['pressure']),np.min(full_output['layer']['pressure'])])
+        ax.set_ylabel('Pressure(bars)')
+        ax.set_xlabel('Wavelength(um)')
+        cbar.set_label('log Opacity')
+    
+    return fig
+
+def photon_attenuation(full_output, at_tau=1,return_output=False,igauss=0):
+    """
+    Plot breakdown of gas opacity, cloud opacity, 
+    Rayleigh scattering opacity at a specified pressure level. 
+    Same as picaso function but not using bokeh.
+    
+    Parameters
+    ----------
+    full_output : class 
+        picaso.atmsetup.ATMSETUP
+    at_tau : float 
+        Opacity at which to plot the cumulative opacity. 
+        Default = 0.5. 
+    return_output : bool 
+        Return photon attenuation plot values 
+    igauss : int 
+        Gauss angle to plot if using correlated-k method. If not, should always be 0.
+    **kwargs : dict 
+        Any key word argument for bokeh.plotting.figure()
+
+    Returns
+    -------
+    if return_output=False: bokeh plot
+    else: bokeh plot,wave,at_pressures_gas,at_pressures_cld,at_pressures_ray
+    """
+    from picaso.justplotit import numba_cumsum, find_nearest_2d
+    wave = 1e4/full_output['wavenumber']
+
+    dtaugas = full_output['taugas'][:,:,igauss]
+    dtaucld = full_output['taucld'][:,:,igauss]*full_output['layer']['cloud']['w0']
+    dtauray = full_output['tauray'][:,:,igauss]
+    shape = dtauray.shape
+    taugas = np.zeros((shape[0]+1, shape[1]))
+    taucld = np.zeros((shape[0]+1, shape[1]))
+    tauray = np.zeros((shape[0]+1, shape[1]))
+
+    #comptue cumulative opacity
+    taugas[1:,:]=numba_cumsum(dtaugas)
+    taucld[1:,:]=numba_cumsum(dtaucld)
+    tauray[1:,:]=numba_cumsum(dtauray)
+
+
+    pressure = full_output['level']['pressure']
+
+    at_pressures = np.zeros(shape[1]) #pressure for each wave point
+
+    ind_gas = find_nearest_2d(taugas, at_tau)
+    ind_cld = find_nearest_2d(taucld, at_tau)
+    ind_ray = find_nearest_2d(tauray, at_tau)
+
+    at_pressures_gas = np.zeros(shape[1])
+    at_pressures_cld = np.zeros(shape[1])
+    at_pressures_ray = np.zeros(shape[1])
+
+    for i in range(shape[1]):
+        at_pressures_gas[i] = pressure[ind_gas[i]]
+        at_pressures_cld[i] = pressure[ind_cld[i]]
+        at_pressures_ray[i] = pressure[ind_ray[i]]
+
+    # kwargs['height'] = kwargs.get('plot_height',kwargs.get('height',345))
+    # kwargs['width'] = kwargs.get('plot_width', kwargs.get('width',1000))
+    # if 'plot_width' in kwargs.keys() : kwargs.pop('plot_width')
+    # if 'plot_height' in kwargs.keys() : kwargs.pop('plot_height')
+    # kwargs['title'] = kwargs.get('title','Pressure at 𝞽 =' +str(at_tau))
+    # kwargs['y_axis_label'] = kwargs.get('y_axis_label','Pressure(Bars)')
+    # kwargs['x_axis_label'] = kwargs.get('x_axis_label','Wavelength [μm]')
+    # kwargs['y_axis_type'] = kwargs.get('y_axis_type','log')
+    # kwargs['y_range'] = kwargs.get('y_range',[np.max(pressure),1e-2])
+
+    fig,ax = plt.subplots(figsize = (8,8))
+    ax.set_yscale('log')
+    ax.invert_yaxis()
+
+    import matplotlib
+    cmap = matplotlib.colormaps.get_cmap('Set1')
+    colors = cmap(np.linspace(0,1,9))
+
+    ax.plot(wave,at_pressures_gas,lw=3, color=colors[1], label='Gas Opacity') 
+    ax.plot(wave,at_pressures_cld,lw=3, color=colors[2], label='Cloud Opacity') 
+    ax.plot(wave,at_pressures_ray,lw=3,color=colors[7], label='Rayleigh Opacity') 
+    
+
+
+    ax.legend(loc=(1.01,0))  
+
+    #finally add color sections 
+    gas_dominate_ind = np.where((at_pressures_gas<at_pressures_cld) & (at_pressures_gas<at_pressures_ray))[0]
+    cld_dominate_ind = np.where((at_pressures_cld<at_pressures_gas) & (at_pressures_cld<at_pressures_ray))[0]
+    ray_dominate_ind = np.where((at_pressures_ray<at_pressures_cld) & (at_pressures_ray<at_pressures_gas))[0]
+
+    gas_dominate = np.zeros(shape[1]) + 1e-8
+    cld_dominate = np.zeros(shape[1]) + 1e-8
+    ray_dominate = np.zeros(shape[1])+ 1e-8
+
+    gas_dominate[gas_dominate_ind] = at_pressures_gas[gas_dominate_ind]
+    cld_dominate[cld_dominate_ind] = at_pressures_cld[cld_dominate_ind]
+    ray_dominate[ray_dominate_ind] = at_pressures_ray[ray_dominate_ind]
+
+    if len(gas_dominate) > 0  :
+        band_x = np.append(np.array(wave), np.array(wave[::-1]))
+        band_y = np.append(np.array(gas_dominate), np.array(gas_dominate)[::-1]*0+1e-8)
+        ax.fill_between(band_x,band_y, color=colors[1], alpha=0.3)
+    if len(cld_dominate) > 0  :
+        band_x = np.append(np.array(wave), np.array(wave[::-1]))
+        band_y = np.append(np.array(cld_dominate), np.array(cld_dominate)[::-1]*0+1e-8)
+        ax.fill_between(band_x,band_y, color=colors[2], alpha=0.3)
+    if len(ray_dominate) > 0  :
+        band_x = np.append(np.array(wave), np.array(wave[::-1]))
+        band_y = np.append(np.array(ray_dominate), np.array(ray_dominate)[::-1]*0+1e-8)
+        ax.fill_between(band_x,band_y, color=colors[7], alpha=0.3)
+
+    ax.set_ylim(top = 1e-6)
+    ax.set_ylabel('Pressure [bar]')
+    ax.set_xlabel('Wavelength [um]')
+
+    if return_output: return fig ,wave,at_pressures_gas,at_pressures_cld,at_pressures_ray
+    else: return fig
+
+def LoadInputs(phasedict, planetdict, stardict, initiate_opacity_db = True, opacity_db = None):
+    ''' Create a picaso.inputs object from a set of input dictionaries
+    Args:
+        dictionaries
+
+    Returns:
+        picaso.inputs object
+    '''
+    import picaso.justdoit as jdi
+    import virga.justdoit as vdi
+    ### Turn unit strings into astropy units:
+    # Gravity:
+    if planetdict['gravity'] != 'None':
+        if planetdict['gravity.unit'] == 'm/(s**2)':
+            pass
+        else:
+            print('Please enter gravity in m/(s**2)')
+    # planet radius:
+    if planetdict['radius.unit'] == 'Rsun':
+        planetdict['radius.unit'] = u.Rsun
+    elif planetdict['radius.unit'] == 'km':
+        planetdict['radius.unit'] = u.km
+    elif planetdict['radius.unit'] == 'Rjup':
+        planetdict['radius.unit'] = u.Rjup
+    elif planetdict['radius.unit'] == 'Rearth':
+        planetdict['radius.unit'] = u.Rearth
+    else:
+        print('Please enter planet radius in Rsun, Rjup, Rearth, or km')
+    # star radius:
+    if stardict['radius.unit'] == 'Rsun':
+        stardict['radius.unit'] = u.Rsun
+    elif stardict['radius.unit'] == 'km':
+        stardict['radius.unit'] = u.km
+    else:
+        print('Please enter star radius in Rsun or km')
+    # planet mass:
+    if planetdict['mass'] != 'None':
+        if planetdict['mass.unit'] == 'Msun':
+            planetdict['mass.unit'] = u.Msun
+        elif planetdict['mass.unit'] == 'Mjup':
+            planetdict['mass.unit'] = u.Mjup
+        elif planetdict['mass.unit'] == 'Mearth':
+            planetdict['mass.unit'] = u.Mearth
+        elif planetdict['mass.unit'] == 'kg':
+            planetdict['mass.unit'] = u.kg
+        else:
+            print('Please enter planet mass in Msun, Mjup, Mearth, or kg')
+    if planetdict['separation.unit'] == 'au':
+        planetdict['separation.unit'] = u.au
+        
+    if initiate_opacity_db:
+        print('Connecting to opacity db')
+        try:
+            wavelengthrange = modeldict['wavelength.range']
+            wavelengthrange = [float(wavelengthrange.split(',')[0].replace('[','')),
+                           float(wavelengthrange.split(',')[1].replace(']',''))]
+            modeldict['wavelength.range'] = wavelengthrange
+        except:
+            pass
+        opa_mon = jdi.opannection(filename_db = modeldict['opacity.db'], 
+                                     wave_range=modeldict['wavelength.range'],
+                                 raman_db = modeldict['opacity.db'].replace('all_opacities_0.3_2_R60000.db','raman.txt'))
+    else:
+        opa_mon = opacity_db
+    
+    # ### Generate cloud-free spectra:
+    # print('computing cloud-free spectra')
+
+    # make a new spectrum object with different opacity db:
+    spec = jdi.inputs(calculation= "planet", climate = True)
+    spec.effective_temp(float(planetdict['tint']) )
+    if planetdict['gravity'] != 'none':
+        gravity = float(planetdict['gravity']) * jdi.u.Unit(planetdict['gravity.unit'])
+        Rplanet = float(planetdict['radius'])*planetdict['radius.unit']
+        Mplanet = (gravity * (Rplanet.to(u.m))**2/ c.G).to(u.Mearth)
+        spec.gravity(radius=float(planetdict['radius']), radius_unit=planetdict['radius.unit'],
+                  mass = Mplanet.value, mass_unit=u.Mearth)
+    else:
+        spec.gravity(radius=float(planetdict['radius']), radius_unit=planetdict['radius.unit'], 
+            mass = float(planetdict['mass']), mass_unit=planetdict['mass.unit'])
+        Mplanet = float(planetdict['mass'])*planetdict['mass.unit']
+        Rplanet = (float(planetdict['radius'])*planetdict['radius.unit'])
+        gravity = c.G * (Mplanet) / ((Rplanet)**2)
+        gravity = gravity.to(u.m/(u.s**2))
+
+    spec.star(opa_mon, temp=float(stardict['teff']), metal=np.log10(float(stardict['metallicity'])), 
+                logg=float(stardict['logg']), radius = float(stardict['radius']), 
+                radius_unit=stardict['radius.unit'],
+                semi_major=float(planetdict['separation']), semi_major_unit = planetdict['separation.unit'],
+                database=stardict['star.model.database'])
+    phase = phasedict['phase']
+    # If full phase:
+    if phase == 0:
+        # Use symmetry to speed up calculation.
+        num_tangle = 1
+    else:
+        num_tangle = int(phasedict['ntangle'])
+    spec.phase_angle(phase=phase*np.pi/180, num_tangle=num_tangle, num_gangle=int(phasedict['ngangle']))
+    
+    return spec
+
+def molecule_contribution(contribution_out, opa, min_pressure=4.5, R=100, **kwargs):
+    """
+    Function to plot & graph the Tau~1 Pressure (bars) of various elements
+    Same as the picaso.justplotit function without bokeh and returning elements for plotting
+
+    To get the contribution_out input:
+        LoadInputs(), 
+        add an atm from a climate run, 
+        then run this picaso function
+        Ex: 
+            inp = LoadInputs(phasedict, planetdict, stardict, initiate_opacity_db = False, opacity_db = opa_mon)
+            inp.atmosphere(df=climate['ptchem_df'])
+            from picaso.justdoit import get_contribution
+            cont = get_contribution(inp, opa_mon)
+            wno, spec, labels = molecule_contribution(cont, opa_mon)
+            # plot:
+            for i in range(len(labels)):
+                ax.plot(1e4/wno[i], spec[i], label=labels[i], color=colors[i])
+    
+    Parameters
+    ----------
+    contribution_out : dict
+        contribution_out from jdi.get_contribution. 
+        This function will grab contribution_out['tau_p_surface']
+        Pressure vs. wavelength optical depth surface at tau specified by user in 
+        get_contribution function (user input for at_tau)
+        
+    opa : picaso.opannection 
+        Picaso opacity connection to get wavelength
+    
+    min_pressure : float, int
+        Minimum pressure contribution in bars for molecules you want to plot. Ignores all molecules that 
+        are optically thick higher than min_pressure (bars)
+    
+    R : int
+        Resolution defined as lambda/dlambda 
+        
+    Outputs
+    -------
+    figure : bokeh.plotting.figure.Figure
+        Shows a default graph of Tau 1 Surface of various molecules and a graph based on user input based on their parameters
+        
+    """
+    from picaso.justdoit import mean_regrid
+
+    tau_p_surface = contribution_out['tau_p_surface']
+    wno=[]
+    spec=[]
+    labels=[]
+    for j in tau_p_surface.keys(): 
+        x,y = mean_regrid(opa.wno, tau_p_surface[j],R=R) 
+        if np.min(y)<min_pressure: # Bars 
+            wno+=[x]
+            spec+=[y]
+            labels +=[j]
+    return wno, spec, labels
+
+from myastrotools.tools import update_progress
+def LeaveOneOut(spec, ptchem_df, opa_mon, molecules):
+    '''Produce a series of full-phase, cloud-free spectra from atmospheres with one molecule left out.
+    Ex:
+        # Load climate and dictionaries:
+        path = '/Volumes/Oy/ReflectX/ReflectXGasGiantGrid-R100000/'
+        path+='Teff'+str(Teff)+'/Neptune/CtoO05/model-details/'
+        climate = pickle.load(open(path + 'teq75-climate.pkl','rb'))
+        modeldict,phasedict,planetdict,stardict,climatedict = pickle.load(open(path+'75_input_dictionaries.pkl', 'rb' ) )
+        # Make a new picaso.inputs object:
+        inp = LoadInputs(phasedict, planetdict, stardict, initiate_opacity_db = False, opacity_db = opa_mon)
+        # Find the most significant contribution molecules:
+        from picaso.justdoit import get_contribution
+        cont = get_contribution(inp, opa_mon)
+        wno, spec, labels = molecule_contribution(cont, opa_mon)
+        # generate cloudfree full-phase spectra leaving out each molecule one by one:
+        outDict = LeaveOneOut(inp, climate['ptchem_df'], labels[2:-1])
+
+    Args:
+        spec (picaso.inputs object): inputs object for generating spectra
+        ptchem_df (pd.DataFrame): pandas dataframe of atmosphere and PT from a climate run
+        opa_mon (picaso.opanection): opacity database
+        molecules (list): list of molecules to leave out, strings must match atm dataframe columns
+
+    Returns:
+        Dict: Dict of pd.DataFrames of wavelength, albedo, and flux contrast for each model with keys 
+            corresponding to the molecule that was left out.
+    '''
+    outDict = {}
+    #atm = climate['ptchem_df']
+    spec.atmosphere(df=ptchem_df)
+    noclouds_spec = spec.spectrum(opa_mon, calculation='reflected', full_output = False)
+    wno, alb, fpfs = noclouds_spec['wavenumber'], noclouds_spec['albedo'], \
+                                                noclouds_spec['fpfs_reflected']
+    
+    outDF = pd.DataFrame({'wavelength [um]':1e4/wno, 'albedo':alb, 'fpfs':fpfs})
+    outDict.update({'all':outDF})
+    for i in range(len(molecules)):
+        oneout = ptchem_df.drop(labels=molecules[i], axis='columns')
+        spec.atmosphere(df=oneout)
+        noclouds_spec = spec.spectrum(opa_mon, calculation='reflected', full_output = False)
+        wno, alb, fpfs = noclouds_spec['wavenumber'], noclouds_spec['albedo'], \
+                                                    noclouds_spec['fpfs_reflected']
+        
+        outDF = pd.DataFrame({'wavelength [um]':1e4/wno, 'albedo':alb, 'fpfs':fpfs})
+        outDict.update({molecules[i]:outDF})
+        update_progress(i+1, len(molecules)+1)
+    return outDict
+
+def LeaveMolsOut(spec, ptchem_df, molecules_to_drop):
+    ''' Same as LeaveOneOut but make one spectrum with multiple species left out.
+    '''
+    outDict = {}
+    atm = ptchem_df
+    spec.atmosphere(df=atm)
+    noclouds_spec = spec.spectrum(opa_mon, calculation='reflected', full_output = False)
+    wno, alb, fpfs = noclouds_spec['wavenumber'], noclouds_spec['albedo'], \
+                                                noclouds_spec['fpfs_reflected']
+    
+    outDF = pd.DataFrame({'wavelength [um]':1e4/wno, 'albedo':alb, 'fpfs':fpfs})
+    outDict.update({'all':outDF})
+    for i in range(len(molecules_to_drop)):
+        ptchem_df = ptchem_df.drop(labels=molecules_to_drop[i], axis='columns')
+    spec.atmosphere(df=ptchem_df)
+    noclouds_spec = spec.spectrum(opa_mon, calculation='reflected', full_output = False)
+    wno, alb, fpfs = noclouds_spec['wavenumber'], noclouds_spec['albedo'], \
+                                                noclouds_spec['fpfs_reflected']
+    
+    outDF = pd.DataFrame({'wavelength [um]':1e4/wno, 'albedo':alb, 'fpfs':fpfs})
+    outDict.update({str(molecules_to_drop):outDF})
+    return outDict
+
+def GetAbundances(atm_df, n_mols = 10):
+    # Sort the highest abundance molecules at the top atm layer:
+    sort = np.argsort(atm_df.loc[0])[::-1]
+    highest_abundance = np.array(atm_df.keys()[sort])
+    highest_abundance = np.delete(highest_abundance,np.where(highest_abundance=='temperature'))
+    highest_abundance = np.delete(highest_abundance,np.where(highest_abundance=='pressure'))
+    highest_abundance = np.delete(highest_abundance,np.where(highest_abundance=='e-'))
+    mols = highest_abundance[:n_mols+1]
+    return mols
+
+
+def RecommendGasPlot(pressure, temperature, mh = 1, mmw = 2.2):
+    ''' Same as the virga function but with matplotlib and readable legend
+    '''
+    from virga.justdoit import available, condensation_t
+    all_gases = available()
+    cond_ts = []
+    recommend = []
+    line_widths = []
+    for gas_name in all_gases: #case sensitive names
+        #grab p,t from eddysed
+        cond_p,t = condensation_t(gas_name, mh, mmw)
+        cond_ts +=[t]
+
+        interp_cond_t = np.interp(pressure,cond_p,t)
+
+        diff_curve = interp_cond_t - temperature
+
+        if ((len(diff_curve[diff_curve>0]) > 0) & (len(diff_curve[diff_curve<0]) > 0)):
+            recommend += [gas_name]
+            line_widths +=[5]
+        else: 
+            line_widths +=[1]    
+    ngas = len(all_gases)
+    import matplotlib
+    import matplotlib.pyplot as plt
+    cmap = matplotlib.colormaps.get_cmap('magma')
+    cols = cmap(np.linspace(0,1, ngas))
+
+    fig,ax = plt.subplots(figsize = (8,10))
+    ax.plot(temperature,pressure,label='User',color='black',lw=5,ls='dashed')
+    for i in range(ngas):
+        ax.plot(cond_ts[i],cond_p, label=all_gases[i],color=cols[i],lw=line_widths[i])
+    ax.set_ylim(100,1e-6)
+    ax.set_yscale('log')
+    #ax.invert_yaxis()
+    ax.legend(loc=(1.01,0))
+    return fig
 
 #### SNR as a function of time from ReflectX models:
 def GetPhotonsPerSec(wavelength, flux, filt, distance, radius, primary_mirror_diameter,
@@ -7111,6 +8325,8 @@ def GetSNR(wavelength, planet_contrast,
         return snrs
 
 
+############################# Register on DM spikes #############################
+
 def MakeDMSparkleMask(im, center, window_width=10, outer_mask_r = 310, inner_mask_r = 165,
                      pas = [62, 62+90, 62+180, 62+270]):
     from myastrotools.tools import circle_mask, circle_mask_outer
@@ -7137,25 +8353,22 @@ def MakeDMSparkleMask(im, center, window_width=10, outer_mask_r = 310, inner_mas
 
     return mask
     
-def RegisterOnDMSpeckles(im, centerguess, window_width=10, outer_mask_r = 310, inner_mask_r = 165):
-    pas = [62, 62+90, 62+180, 62+270]
-    r = 215
-    mask = MakeDMSparkleMask(im, center, window_width=window_width, outer_mask_r = outer_mask_r, inner_mask_r = inner_mask_r)
-    from photutils.centroids import centroid_com, centroid_sources
-    xs,ys = [],[]
-    for pa in pas:
-        xt = r * np.cos(np.radians(pa + 90))
-        yt = r * np.sin(np.radians(pa + 90))
-        x, y = centroid_sources(im*mask, center[0]+xt, center[1]+yt,
-                            centroid_func=centroid_com)
-        xs.append(x[0]),ys.append(y[0])
-    starcenter = [np.mean(xs),np.mean(ys)]
-    
-    xc,yc = 0.5*(im.shape[0]-1), 0.5*(im.shape[1]-1)
-    dx = xc - starcenter[0]
-    dy = yc - starcenter[1]
-    print(dx,dy)
-    from myastrotools.tools import ShiftImage
-    imshift = ShiftImage(im, dx = dx, dy = dy, center=[xc,yc],
-              interp = 'bicubic', bordermode = 'constant', cval = 0, scale = 1)
-    return imshift, xs, ys, mask, dx, dy
+
+def CustomSimbad():
+    from astroquery.simbad import Simbad
+    customSimbad = Simbad()
+    customSimbad.add_votable_fields('ids','pmra','pmdec','parallax','sptype',
+                                'otype','otypes','velocity','fluxdata(U)','fluxdata(V)','fluxdata(B)',
+                                'fluxdata(R)','fluxdata(I)',
+                                'fluxdata(J)','fluxdata(H)','fluxdata(K)','fluxdata(u)','fluxdata(g)','fluxdata(r)',
+                                'fluxdata(i)','fluxdata(z)')
+    return customSimbad
+
+def QuerySimbad(name):
+    cs = CustomSimbad()
+    r = cs.query_object(name)
+    from astropy.coordinates import SkyCoord
+    ob = SkyCoord(r['RA'][0],r['DEC'][0], unit=(u.hourangle, u.deg))
+    r['RA DEG'] = ob.ra.deg
+    r['DEC DEG'] = ob.dec.deg
+    return r
