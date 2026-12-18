@@ -1,0 +1,18 @@
+Metadata-Version: 2.4
+Name: myastrotools
+Version: 0.3
+Summary: python tools for my astro research
+Home-page: https://github.com/logan-pearce/myastrotools
+Author: Logan Pearce
+Author-email: loganpearce55@gmail.com
+License: MIT
+Requires-Dist: numpy
+Requires-Dist: scipy
+Requires-Dist: astropy
+Requires-Dist: matplotlib
+Dynamic: author
+Dynamic: author-email
+Dynamic: home-page
+Dynamic: license
+Dynamic: requires-dist
+Dynamic: summary

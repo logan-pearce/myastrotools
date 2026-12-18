@@ -6966,7 +6966,7 @@ def ComputeSMA(Teq, StarTeff, StarRad, Ab = 0.3, fprime = 1/4):
         Teq (flt): planet's equilibrium temperature
         StarTeff (flt): Star's effective temperature
         StarRad (astropy units object): Star's radius, must be an astropy units object
-        Ab (flt): Bond albedo, default = 0.3
+        Ab (flt): Bond albedo, default = 0.3 - Jupiter-like
         fprime (flt): function for describing hemisphere heat distribution, default = 1/4
     Returns
         astropy units object: Planet-Star separation, an astropy units object

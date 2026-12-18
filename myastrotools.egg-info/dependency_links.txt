@@ -1,0 +1,1 @@
+https://github.com/logan-pearce/myastrotools/tarball/master#egg=package-1.0
